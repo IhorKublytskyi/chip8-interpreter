@@ -10,7 +10,7 @@
 #define SAMPLE_RATE 44100
 #define FREQ 880
 
-const static int hexkeys[0x10] = 
+static const int hexkeys[0x10] = 
 {
 	[0x1] = KEY_ONE,
 	[0x2] = KEY_TWO,

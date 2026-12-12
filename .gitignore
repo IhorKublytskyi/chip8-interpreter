@@ -1,0 +1,19 @@
+# Build output
+main
+a.out
+*.o
+*.gch
+
+# Debug and test artifacts
+dump.bin
+bad.ch8
+core
+core.*
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*~
+
+/games
