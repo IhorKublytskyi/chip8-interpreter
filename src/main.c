@@ -18,21 +18,33 @@
 
 typedef enum{
 	FDE_OK,
+	FDE_COULD_NOT_OPEN_FILE,
+	FDE_COULD_NOT_READ_FILE_SIZE,
+	FDE_FILE_TOO_LARGE,
+	FDE_COULD_NOT_READ_FILE,
+	FDE_EMPTY_FILE,
 	FDE_UNKNOWN_INSTRUCTION,
 	FDE_STACK_OVERFLOW,
 	FDE_STACK_UNDERFLOW,
 	FDE_OUT_OF_MEMORY_BOUNDARY,
-	FDE_INVALID_KEY
+	FDE_INVALID_KEY,
+
+	FDE_COUNT
 } fde_err;
 
-typedef enum {
-	RET_OK,
-	RET_COULD_NOT_OPEN_FILE,
-	RET_COULD_NOT_READ_FILE_SIZE,
-	RET_FILE_TOO_LARGE,
-	RET_COULD_NOT_READ_FILE,
-	RET_EMPTY_FILE
-} retcode;
+const char* errmsgs[FDE_COUNT] = {
+	[FDE_OK] = "no error",
+	[FDE_COULD_NOT_OPEN_FILE] = "could not open file",
+	[FDE_COULD_NOT_READ_FILE_SIZE] = "could not read file size",
+	[FDE_FILE_TOO_LARGE] = "file too large",
+	[FDE_COULD_NOT_READ_FILE] = "could not read file",
+	[FDE_EMPTY_FILE] = "empty file",
+	[FDE_UNKNOWN_INSTRUCTION] = "unknown instruction",
+	[FDE_STACK_OVERFLOW] = "stack overflow",
+	[FDE_STACK_UNDERFLOW] = "stack underflow",
+	[FDE_OUT_OF_MEMORY_BOUNDARY] = "out of memory boundary",
+	[FDE_INVALID_KEY] = "invalid key"
+};
 
 const uint8_t font[FONT_ROWS][FONT_COLS] = 
 {
@@ -67,6 +79,10 @@ typedef struct{
 	int8_t stckt;
 	bool display[DISPLAY_ROWS][DISPLAY_COLS];
 	bool keypad[KEYS_COUNT];
+	bool shouldwait;
+
+	uint16_t currinstr;
+	uint16_t currpc;
 } chip8;
 
 bool stckisfull(chip8 *machine){
@@ -103,24 +119,24 @@ void clearscr(chip8 *machine){
 	}
 }
 
-retcode load_rom(char *filename, chip8 *instance){
-	retcode code = RET_OK;
+fde_err load_rom(char *filename, chip8 *instance){
+	fde_err code = FDE_OK;
 
 	FILE *f = fopen(filename, "rb");
-	if(!f) return RET_COULD_NOT_OPEN_FILE;
+	if(!f) return FDE_COULD_NOT_OPEN_FILE;
 
 	// sets cursor to the end of the file
-	if(fseek(f, 0, SEEK_END) != 0) { code = RET_COULD_NOT_READ_FILE_SIZE; goto cleanup; } 
+	if(fseek(f, 0, SEEK_END) != 0) { code = FDE_COULD_NOT_READ_FILE_SIZE; goto cleanup; } 
 	long pos = ftell(f);
-	if(pos == -1){ code = RET_COULD_NOT_READ_FILE_SIZE; goto cleanup; }
+	if(pos == -1){ code = FDE_COULD_NOT_READ_FILE_SIZE; goto cleanup; }
 	size_t size = (size_t) pos;
-	if(size == 0){ code = RET_EMPTY_FILE; goto cleanup; } 
-	if(size > ROM_MAX_SIZE){ code = RET_FILE_TOO_LARGE; goto cleanup; }
+	if(size == 0){ code = FDE_EMPTY_FILE; goto cleanup; } 
+	if(size > ROM_MAX_SIZE){ code = FDE_FILE_TOO_LARGE; goto cleanup; }
 	// sets cursor to the beggining of the file
-	if(fseek(f, 0, SEEK_SET) != 0) { code = RET_COULD_NOT_READ_FILE; goto cleanup; }
+	if(fseek(f, 0, SEEK_SET) != 0) { code = FDE_COULD_NOT_READ_FILE; goto cleanup; }
 	size_t read = fread(&instance->mem[START_ADDR], sizeof(uint8_t), size, f);
 
-	if(read != size){ code = RET_COULD_NOT_READ_FILE; goto cleanup; }
+	if(read != size){ code = FDE_COULD_NOT_READ_FILE; goto cleanup; }
 
 cleanup:
 	fclose(f);
@@ -143,37 +159,27 @@ void init_font(chip8 *instance){
 	}
 }
 
-void displaymem(chip8 *machine){
-	for(size_t row = 0; row < DISPLAY_ROWS; ++row){
-		for(size_t col = 0; col < DISPLAY_COLS; ++col){
-			if(machine->display[row][col] == true){
-				printf("_");
-			} else{
-				printf("#");
-			}
-		}
-		printf("\n");
-	}
-}
-
 fde_err executeop(chip8 *machine){
+	machine->currpc = machine->pc;
+
 	uint8_t nibble1, nibble2, nibble3, nibble4, nibble_nn;
 	uint16_t nibble_nnn;
+
+	if(machine->pc + 1 >= MEM_MAX_SIZE) return FDE_OUT_OF_MEMORY_BOUNDARY;
 
 	// 0000 0000 0000 0000
 	uint16_t pair = 0;
 	// ffff ffff 
 	uint8_t fb = machine->mem[machine->pc];
-	//printf("fb: %02x\n", fb);
 	// ssss ssss
 	uint8_t sb = machine->mem[machine->pc + 1];
-	//printf("sb: %02x\n", sb);
 	// 0000 0000 ffff ffff
 	pair = fb; 
 	// ffff ffff 0000 0000
 	pair = pair << 8;
 	// ffff ffff ssss ssss
 	pair = pair | sb;
+	machine->currinstr = pair;
 	machine->pc += 2;
 
 	// F - first nibble 
@@ -250,16 +256,19 @@ fde_err executeop(chip8 *machine){
 				// VX is set to the value of VY
 				case 0x0:
 					machine->registers[nibble2] = machine->registers[nibble3];
+					machine->registers[0xF] = 0;
 					break;
 				// 8XY1
 				// binary OR
 				case 0x1:
 					machine->registers[nibble2] = machine->registers[nibble2] | machine->registers[nibble3];
+					machine->registers[0xF] = 0;
 					break;
 				// 8XY2
 				// binary AND
 				case 0x2:
 					machine->registers[nibble2] = machine->registers[nibble2] & machine->registers[nibble3];
+					machine->registers[0xF] = 0;
 					break;
 				// 8XY3
 				// logical XOR
@@ -281,7 +290,7 @@ fde_err executeop(chip8 *machine){
 				// sets VX to the result of VX - VY.
 				case 0x5:{
 					uint8_t isxlargeroreq = machine->registers[nibble2] >= machine->registers[nibble3];
-					machine->registers[nibble2] -= machine->registers[nibble3];
+					machine->registers[nibble2] = (machine->registers[nibble2] - machine->registers[nibble3]) & 0x00FF;
 					machine->registers[0xF] = isxlargeroreq;
 					break;
 				}
@@ -336,12 +345,14 @@ fde_err executeop(chip8 *machine){
 			uint8_t x, y;
 			uint8_t currb;
 			uint8_t mask = 0x80;
-			x = machine->registers[nibble2] & 63;
-			y = machine->registers[nibble3] & 31;
+			// cols and rows must be a power of two.
+			x = machine->registers[nibble2] & (DISPLAY_COLS - 1);
+			y = machine->registers[nibble3] & (DISPLAY_ROWS - 1);
 			machine->registers[0xF] = 0;
-
+			
 			for(size_t n = 0; n < nibble4; ++n){
 				mask = 0x80;
+				if(machine->i + n >= MEM_MAX_SIZE) return FDE_OUT_OF_MEMORY_BOUNDARY;
 				currb = machine->mem[machine->i + n];
 				if(y + n >= DISPLAY_ROWS) break;
 				for (size_t bi = 0; bi < 8; ++bi) {
@@ -354,7 +365,8 @@ fde_err executeop(chip8 *machine){
 					}
 					mask = mask >> 1;
 				}
-			} 
+			}
+			machine->shouldwait = true;
 			break;
 		}
 		case 0xE:
@@ -442,7 +454,8 @@ fde_err executeop(chip8 *machine){
 					machine->pc -= 2;
 					break;
 				case 0x1E:
-						machine->i += machine->registers[nibble2]; 
+					if(machine->i + machine->registers[nibble2] >= MEM_MAX_SIZE) return FDE_OUT_OF_MEMORY_BOUNDARY;
+					machine->i += machine->registers[nibble2]; 
 					break;
 				default:
 					return FDE_UNKNOWN_INSTRUCTION;	
@@ -460,6 +473,26 @@ void decrementtimers(chip8 *machine){
 	if(machine->dtimer > 0) machine->dtimer--;
 }
 
+const char *errtostr(fde_err code){
+	const char* errstr;
+	if(code >= 0 && code < FDE_COUNT){
+		errstr = errmsgs[code];
+		if(errstr != NULL) return errstr;
+	}
+
+	return "unknown error";
+}
+void printerrmsg(const chip8 *machine, fde_err code){
+	if(code == FDE_OK) return;
+	if(machine == NULL){
+		fprintf(stderr, "err: %s\n", errtostr(code));
+
+		return;
+	}
+	
+	fprintf(stderr, "err: %s\tpc: 0x%04x\tinstruction: 0x%04x\n", errtostr(code), machine->currpc, machine->currinstr);
+}
+
 int main(int argc, char *argv[]){
 	if(argc < 2){
 		fprintf(stderr, "Usage: ./program <filename>\n");
@@ -472,28 +505,34 @@ int main(int argc, char *argv[]){
 	srand(time(NULL));
 	chip8 machine = {0};
 	fde_err err = FDE_OK;
-	retcode code = load_rom(argv[1], &machine);
-	if(code != RET_OK){
-		fprintf(stderr, "code: %d\n", code);
-
-		return 1;
+	err = load_rom(argv[1], &machine);
+	if(err != FDE_OK){
+		goto endpwithoutdeinit;
 	}
 	init_font(&machine);
 	init_chip8(&machine);
 	createwin(DISPLAY_COLS, DISPLAY_ROWS, "CHIP-8");
 
 	while(!winshouldclose()){
+		shouldplay(machine.stimer > 0);
 		fillkeys(machine.keypad, KEYS_COUNT);
 		for (size_t i = 0; i < OPS_PER_FRAME; ++i) {
+			if(machine.shouldwait) break;
 			err = executeop(&machine); 
 			if(err != FDE_OK) goto endp;
 		}
 		decrementtimers(&machine);
 		drawgrid(machine.display[0], DISPLAY_ROWS, DISPLAY_COLS);
+		machine.shouldwait = false;
 	}
 
 endp:
 	closewin();
-
+	printerrmsg(&machine, err);
+	return err;
+endpwithoutdeinit:
+	printerrmsg(NULL, err);
 	return err;
 }
+
+
